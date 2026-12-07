@@ -824,44 +824,42 @@ class LibreOfficeParser(ZipParser):
         tree.write(full_path, xml_declaration=True, encoding='utf-8')
         return True
 
-    def __get_package_paths(self) -> tuple[set[str], set[str]]:
-        """ The paths found in the original package, and the paths of the
-        files that `remove_all` keeps. Folders aren't written to the cleaned
-        package, so only the files they contain account for them. """
-        original: set[str] = set()
+    def __get_kept_files(self) -> set[str]:
+        """ Return the names of the files that `remove_all` will write to the
+        cleaned package, using the same allowlist/denylist as `remove_all`. """
         kept: set[str] = set()
         with zipfile.ZipFile(self.filename) as zin:
             for item in zin.infolist():
-                original.add(item.filename)
-                if item.is_dir():
+                if item.is_dir():  # folders aren't written to the cleaned package
                     continue
-                # same precedence as `remove_all`: the allowlist wins
-                allowed = any(r.search(item.filename) for r in self.files_to_keep)
-                omitted = any(r.search(item.filename) for r in self.files_to_omit)
-                if allowed or not omitted:
+                if any(map(lambda r: r.search(item.filename), self.files_to_keep)):
                     kept.add(item.filename)
-        return original, kept
+                elif not any(map(lambda r: r.search(item.filename), self.files_to_omit)):
+                    kept.add(item.filename)
+        return kept
 
     @staticmethod
-    def __in_package(path: str, members: set[str]) -> bool:
-        if path.endswith('/'):  # a folder entry, e.g. `Configurations2/`
-            return any(m.startswith(path) for m in members)
-        return path in members
+    def __in_package(path: str, files: set[str]) -> bool:
+        """ Return True if the manifest entry `path` points to something in
+        the package: a file has to be in `files`, and a folder (its path ends
+        with `/`, e.g. `Pictures/`) has to contain at least one of them. """
+        if path.endswith('/'):
+            return any(map(lambda f: f.startswith(path), files))
+        return path in files
 
     def __remove_manifest_members(self, full_path: str) -> bool:
-        """ Remove from `META-INF/manifest.xml` the entries for the files that
-        we're removing from the package, since the manifest has to list the
-        files that the package contains (ODF 1.2, part 3, §3.2).
-
-        Entries that were already dangling in the original document are left
-        alone: we only take back what we removed ourselves. """
+        """ Remove from `META-INF/manifest.xml` the entries for files that
+        aren't in the cleaned package, since the manifest must have an entry
+        for each file of the package, and only for those: see section
+        "3.2 Manifest" of the ODF 1.2 specification, part 3 (Packages):
+        https://docs.oasis-open.org/office/v1.2/os/OpenDocument-v1.2-os-part3.html """
         try:
             tree, _ = _parse_xml(full_path)
         except ET.ParseError as e:  # pragma: no cover
             logging.error("Unable to parse %s: %s", full_path, e)
             return False
 
-        original, kept = self.__get_package_paths()
+        kept = self.__get_kept_files()
         full_path_attr = '{%s}full-path' % _ODF_MANIFEST_NS
 
         root = tree.getroot()
@@ -869,7 +867,7 @@ class LibreOfficeParser(ZipParser):
             path = entry.attrib.get(full_path_attr, '')
             if path in ('', '/'):  # the package itself
                 continue
-            if self.__in_package(path, original) and not self.__in_package(path, kept):
+            if not self.__in_package(path, kept):
                 root.remove(entry)
 
         tree.write(full_path, xml_declaration=True, encoding='utf-8')
