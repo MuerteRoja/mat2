@@ -832,9 +832,8 @@ class LibreOfficeParser(ZipParser):
             for item in zin.infolist():
                 if item.is_dir():  # folders aren't written to the cleaned package
                     continue
-                if any(map(lambda r: r.search(item.filename), self.files_to_keep)):
-                    kept.add(item.filename)
-                elif not any(map(lambda r: r.search(item.filename), self.files_to_omit)):
+                keep = any(map(lambda r: r.search(item.filename), self.files_to_keep))
+                if keep or not any(map(lambda r: r.search(item.filename), self.files_to_omit)):
                     kept.add(item.filename)
         return kept
 
